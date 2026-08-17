@@ -1,5 +1,9 @@
 # ₿ Bitcoin AI: Future Price Prediction & Market Analysis
 
+
+🌐 **Live Demo:** https://bitcoin-future-price-prediction-end-to-end-ml-application-b4qg.streamlit.app/
+
+
 An end-to-end Machine Learning project for analyzing Bitcoin market data and predicting future Bitcoin prices and market direction.
 
 The project covers the complete ML workflow starting from raw historical data and exploratory data analysis to model development, evaluation, deployment, and an interactive Streamlit web application.
