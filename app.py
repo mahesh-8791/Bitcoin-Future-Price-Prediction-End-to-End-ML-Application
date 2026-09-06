@@ -2,180 +2,681 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import joblib
+import xgboost as xgb
+import yfinance as yf
 import plotly.graph_objects as go
 
 
-# ==========================================
-# PAGE CONFIGURATION
-# ==========================================
+# ============================================================
+# PAGE CONFIG
+# ============================================================
 
 st.set_page_config(
-    page_title="Bitcoin AI Predictor",
+    page_title="Custom-Built Bitcoin ML Prediction",
     page_icon="₿",
     layout="wide"
 )
 
 
-# ==========================================
-# LOAD DATA AND MODELS
-# ==========================================
+# ============================================================
+# LIVE BITCOIN DATA
+# ============================================================
 
-btc = pd.read_csv("data/bitcoin_data.csv")
-btc["Date"] = pd.to_datetime(btc["Date"])
+@st.cache_data(ttl=3600)
+def load_bitcoin_data():
 
-regression_model = joblib.load(
-    "models/bitcoin_regression_model.pkl"
-)
+    btc = yf.download(
+        "BTC-USD",
+        period="max",
+        interval="1d",
+        auto_adjust=False,
+        progress=False
+    )
 
-classification_model = joblib.load(
-    "models/bitcoin_classification_model.pkl"
-)
+    btc = btc.reset_index()
 
-feature_columns = joblib.load(
-    "models/feature_columns.pkl"
-)
+    # Handle yfinance MultiIndex
+    if isinstance(btc.columns, pd.MultiIndex):
+        btc.columns = btc.columns.get_level_values(0)
+
+    required_columns = [
+        "Date",
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Adj Close",
+        "Volume"
+    ]
+
+    btc = btc[required_columns].copy()
+
+    btc["Date"] = pd.to_datetime(btc["Date"])
+
+    numeric_columns = [
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Adj Close",
+        "Volume"
+    ]
+
+    for col in numeric_columns:
+        btc[col] = pd.to_numeric(
+            btc[col],
+            errors="coerce"
+        )
+
+    btc = btc.dropna(
+        subset=[
+            "Open",
+            "High",
+            "Low",
+            "Close",
+            "Volume"
+        ]
+    )
+
+    btc = btc.sort_values("Date")
+    btc = btc.drop_duplicates(
+        subset="Date"
+    )
+
+    btc = btc.reset_index(drop=True)
+
+    return btc
 
 
-# ==========================================
+try:
+
+    btc = load_bitcoin_data()
+
+except Exception as e:
+
+    st.error("Unable to download Bitcoin data.")
+    st.code(str(e))
+    st.stop()
+
+
+# ============================================================
 # FEATURE ENGINEERING
-# ==========================================
+# ============================================================
 
 def create_features(data):
 
-    data = data.copy()
+    df = data.copy()
 
-    data["Daily_Return"] = (
-        data["Close"].pct_change()
+    # --------------------------------------------------------
+    # RETURNS
+    # --------------------------------------------------------
+
+    df["Daily_Return"] = (
+        df["Close"].pct_change()
     )
 
-    data["Price_Change"] = (
-        data["Close"].diff()
+    df["Price_Change"] = (
+        df["Close"].diff()
     )
 
-    data["MA_7"] = (
-        data["Close"]
-        .rolling(7)
+
+    # --------------------------------------------------------
+    # CLOSE LAGS
+    # --------------------------------------------------------
+
+    df["Close_Lag_1"] = (
+        df["Close"].shift(1)
+    )
+
+    df["Close_Lag_3"] = (
+        df["Close"].shift(3)
+    )
+
+    df["Close_Lag_7"] = (
+        df["Close"].shift(7)
+    )
+
+    df["Close_Lag_14"] = (
+        df["Close"].shift(14)
+    )
+
+    df["Close_Lag_30"] = (
+        df["Close"].shift(30)
+    )
+
+
+    # --------------------------------------------------------
+    # RETURN LAGS
+    # EXACT NAMES REQUIRED BY TRAINED MODEL
+    # --------------------------------------------------------
+
+    df["Return_Lag_1"] = (
+        df["Daily_Return"].shift(1)
+    )
+
+    df["Return_Lag_2"] = (
+        df["Daily_Return"].shift(2)
+    )
+
+    df["Return_Lag_3"] = (
+        df["Daily_Return"].shift(3)
+    )
+
+    df["Return_Lag_5"] = (
+        df["Daily_Return"].shift(5)
+    )
+
+    df["Return_Lag_7"] = (
+        df["Daily_Return"].shift(7)
+    )
+
+    df["Return_Lag_14"] = (
+        df["Daily_Return"].shift(14)
+    )
+
+    df["Return_Lag_21"] = (
+        df["Daily_Return"].shift(21)
+    )
+
+    df["Return_Lag_30"] = (
+        df["Daily_Return"].shift(30)
+    )
+
+
+    # --------------------------------------------------------
+    # MOVING AVERAGES
+    # --------------------------------------------------------
+
+    df["MA_7"] = (
+        df["Close"].rolling(7).mean()
+    )
+
+    df["MA_14"] = (
+        df["Close"].rolling(14).mean()
+    )
+
+    df["MA_21"] = (
+        df["Close"].rolling(21).mean()
+    )
+
+    df["MA_30"] = (
+        df["Close"].rolling(30).mean()
+    )
+
+    df["MA_50"] = (
+        df["Close"].rolling(50).mean()
+    )
+
+    df["MA_100"] = (
+        df["Close"].rolling(100).mean()
+    )
+
+    df["MA_200"] = (
+        df["Close"].rolling(200).mean()
+    )
+
+
+    # --------------------------------------------------------
+    # EMA
+    # --------------------------------------------------------
+
+    df["EMA_12"] = (
+        df["Close"]
+        .ewm(
+            span=12,
+            adjust=False
+        )
         .mean()
     )
 
-    data["MA_14"] = (
-        data["Close"]
+    df["EMA_26"] = (
+        df["Close"]
+        .ewm(
+            span=26,
+            adjust=False
+        )
+        .mean()
+    )
+
+
+    # --------------------------------------------------------
+    # VOLATILITY
+    # --------------------------------------------------------
+
+    df["Volatility_7"] = (
+        df["Daily_Return"]
+        .rolling(7)
+        .std()
+    )
+
+    df["Volatility_14"] = (
+        df["Daily_Return"]
         .rolling(14)
-        .mean()
+        .std()
     )
 
-    data["MA_30"] = (
-        data["Close"]
+    df["Volatility_30"] = (
+        df["Daily_Return"]
         .rolling(30)
-        .mean()
+        .std()
     )
 
-    data["MA_90"] = (
-        data["Close"]
-        .rolling(90)
-        .mean()
+
+    # --------------------------------------------------------
+    # PRICE RANGE
+    # --------------------------------------------------------
+
+    df["High_Low_Range"] = (
+        (df["High"] - df["Low"])
+        / df["Close"]
     )
 
-    data["Volatility_7"] = (
-        data["Daily_Return"]
+    df["Open_Close_Range"] = (
+        (df["Close"] - df["Open"])
+        / df["Open"]
+    )
+
+
+    # --------------------------------------------------------
+    # VOLUME
+    # --------------------------------------------------------
+
+    df["Volume_Change"] = (
+        df["Volume"].pct_change()
+    )
+
+    df["Volume_MA_7"] = (
+        df["Volume"]
         .rolling(7)
-        .std()
+        .mean()
     )
 
-    data["Volatility_30"] = (
-        data["Daily_Return"]
+    df["Volume_MA_30"] = (
+        df["Volume"]
         .rolling(30)
+        .mean()
+    )
+
+    df["Volume_Ratio"] = (
+        df["Volume"]
+        / df["Volume_MA_7"]
+    )
+
+
+    # --------------------------------------------------------
+    # MOMENTUM
+    # --------------------------------------------------------
+
+    df["Momentum_7"] = (
+        df["Close"]
+        / df["Close"].shift(7)
+        - 1
+    )
+
+    df["Momentum_14"] = (
+        df["Close"]
+        / df["Close"].shift(14)
+        - 1
+    )
+
+    df["Momentum_30"] = (
+        df["Close"]
+        / df["Close"].shift(30)
+        - 1
+    )
+
+
+    # --------------------------------------------------------
+    # ROLLING HIGH / LOW
+    # --------------------------------------------------------
+
+    df["Rolling_Max_30"] = (
+        df["Close"]
+        .rolling(30)
+        .max()
+    )
+
+    df["Rolling_Min_30"] = (
+        df["Close"]
+        .rolling(30)
+        .min()
+    )
+
+    df["Rolling_Max_90"] = (
+        df["Close"]
+        .rolling(90)
+        .max()
+    )
+
+    df["Rolling_Min_90"] = (
+        df["Close"]
+        .rolling(90)
+        .min()
+    )
+
+
+    # --------------------------------------------------------
+    # DISTANCE FROM MOVING AVERAGES
+    # --------------------------------------------------------
+
+    df["Distance_MA_50"] = (
+        df["Close"]
+        / df["MA_50"]
+        - 1
+    )
+
+    df["Distance_MA_200"] = (
+        df["Close"]
+        / df["MA_200"]
+        - 1
+    )
+
+
+    # --------------------------------------------------------
+    # RSI
+    # --------------------------------------------------------
+
+    delta = df["Close"].diff()
+
+    gain = delta.clip(
+        lower=0
+    )
+
+    loss = -delta.clip(
+        upper=0
+    )
+
+    avg_gain = (
+        gain.rolling(14).mean()
+    )
+
+    avg_loss = (
+        loss.rolling(14).mean()
+    )
+
+    rs = (
+        avg_gain
+        / avg_loss.replace(0, np.nan)
+    )
+
+    df["RSI_14"] = (
+        100 - (100 / (1 + rs))
+    )
+
+
+    # --------------------------------------------------------
+    # MACD
+    # --------------------------------------------------------
+
+    df["MACD"] = (
+        df["EMA_12"]
+        - df["EMA_26"]
+    )
+
+    df["MACD_Signal"] = (
+        df["MACD"]
+        .ewm(
+            span=9,
+            adjust=False
+        )
+        .mean()
+    )
+
+    # EXACT NAME EXPECTED BY MODEL
+    df["MACD_Histogram"] = (
+        df["MACD"]
+        - df["MACD_Signal"]
+    )
+
+
+    # Additional alias
+    df["MACD_Hist"] = (
+        df["MACD_Histogram"]
+    )
+
+
+    # --------------------------------------------------------
+    # BOLLINGER BANDS
+    # --------------------------------------------------------
+
+    bb_middle = (
+        df["Close"]
+        .rolling(20)
+        .mean()
+    )
+
+    bb_std = (
+        df["Close"]
+        .rolling(20)
         .std()
     )
 
-    data["High_Low_Range"] = (
-        data["High"] - data["Low"]
+    df["BB_Middle"] = (
+        bb_middle
     )
 
-    data["Open_Close_Range"] = (
-        data["Close"] - data["Open"]
+    df["BB_Upper"] = (
+        bb_middle
+        + 2 * bb_std
     )
 
-    data["Volume_Change"] = (
-        data["Volume"].pct_change()
+    df["BB_Lower"] = (
+        bb_middle
+        - 2 * bb_std
     )
 
-    return data
+    df["BB_Width"] = (
+        (df["BB_Upper"] - df["BB_Lower"])
+        / df["BB_Middle"]
+    )
+
+    df["BB_Position"] = (
+        (df["Close"] - df["BB_Lower"])
+        /
+        (
+            df["BB_Upper"]
+            - df["BB_Lower"]
+        )
+    )
 
 
-# ==========================================
-# TITLE
-# ==========================================
+    # --------------------------------------------------------
+    # TIME FEATURES
+    # --------------------------------------------------------
 
-st.title("₿ Bitcoin AI Price Prediction")
+    df["Day_of_Week"] = (
+        df["Date"].dt.dayofweek
+    )
 
-st.write(
-    "Machine Learning system for Bitcoin "
-    "price and market-direction prediction."
-)
+    df["Month"] = (
+        df["Date"].dt.month
+    )
 
 
-# ==========================================
-# CURRENT MARKET SUMMARY
-# ==========================================
+    # --------------------------------------------------------
+    # CLEAN
+    # --------------------------------------------------------
+
+    df = df.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    return df
+
+
+feature_data = create_features(btc)
+
+
+# ============================================================
+# LOAD MODEL
+# ============================================================
+
+try:
+
+    model = xgb.XGBClassifier()
+
+    model.load_model(
+        "final_models/bitcoin_classification_xgb.json"
+    )
+
+except Exception as e:
+
+    st.error("Unable to load XGBoost model.")
+    st.code(str(e))
+    st.stop()
+
+
+# ============================================================
+# LOAD FEATURE LIST
+# ============================================================
+
+try:
+
+    feature_columns = joblib.load(
+        "final_models/enhanced_feature_columns.pkl"
+    )
+
+except Exception as e:
+
+    st.error("Unable to load model feature list.")
+    st.code(str(e))
+    st.stop()
+
+
+# ============================================================
+# LOAD THRESHOLD
+# ============================================================
+
+try:
+
+    threshold = float(
+        joblib.load(
+            "final_models/classification_threshold.pkl"
+        )
+    )
+
+except Exception:
+
+    threshold = 0.30
+
+
+# ============================================================
+# LATEST DATA
+# ============================================================
 
 latest = btc.iloc[-1]
 
-col1, col2, col3, col4 = st.columns(4)
+latest_date = latest["Date"]
 
-col1.metric(
-    "Latest BTC Price",
-    f"${latest['Close']:,.2f}"
+latest_price = float(
+    latest["Close"]
 )
 
-col2.metric(
-    "Today's High",
-    f"${latest['High']:,.2f}"
+latest_high = float(
+    latest["High"]
 )
 
-col3.metric(
-    "Today's Low",
-    f"${latest['Low']:,.2f}"
+latest_low = float(
+    latest["Low"]
 )
 
-col4.metric(
-    "Trading Volume",
-    f"{latest['Volume']:,.0f}"
+latest_open = float(
+    latest["Open"]
+)
+
+latest_volume = float(
+    latest["Volume"]
 )
 
 
-# ==========================================
-# HISTORICAL CANDLESTICK CHART
-# ==========================================
+# ============================================================
+# MAIN TITLE
+# ============================================================
+
+st.title(
+    "₿ Custom-Built Bitcoin ML Prediction"
+)
+
+st.write(
+    "Enhanced machine learning system for Bitcoin "
+    "market-direction prediction and expected price analysis."
+)
+
+
+# ============================================================
+# CURRENT BTC METRICS
+# ============================================================
+
+c1, c2, c3, c4 = st.columns(4)
+
+with c1:
+
+    st.metric(
+        "Latest BTC Price",
+        f"${latest_price:,.2f}"
+    )
+
+with c2:
+
+    st.metric(
+        "Today's High",
+        f"${latest_high:,.2f}"
+    )
+
+with c3:
+
+    st.metric(
+        "Today's Low",
+        f"${latest_low:,.2f}"
+    )
+
+with c4:
+
+    st.metric(
+        "Trading Volume",
+        f"{latest_volume:,.0f}"
+    )
+
+
+# ============================================================
+# MARKET ANALYSIS
+# ============================================================
 
 st.divider()
 
 st.header("📊 Bitcoin Market Analysis")
 
 st.write(
-    "Green candles indicate that the closing price "
-    "was higher than the opening price. Red candles "
-    "indicate that the closing price was lower."
+    "Green candles indicate an increase from Open to Close. "
+    "Red candles indicate a decrease from Open to Close."
 )
 
-chart_data = btc.tail(120)
 
-fig = go.Figure(
-    data=[
-        go.Candlestick(
-            x=chart_data["Date"],
-            open=chart_data["Open"],
-            high=chart_data["High"],
-            low=chart_data["Low"],
-            close=chart_data["Close"],
-            increasing_line_color="green",
-            decreasing_line_color="red"
-        )
-    ]
+# ------------------------------------------------------------
+# HISTORICAL CANDLESTICK
+# ------------------------------------------------------------
+
+historical_chart = btc.tail(365)
+
+candle_fig = go.Figure()
+
+candle_fig.add_trace(
+    go.Candlestick(
+        x=historical_chart["Date"],
+        open=historical_chart["Open"],
+        high=historical_chart["High"],
+        low=historical_chart["Low"],
+        close=historical_chart["Close"],
+        increasing_line_color="green",
+        decreasing_line_color="red",
+        increasing_fillcolor="green",
+        decreasing_fillcolor="red"
+    )
 )
 
-fig.update_layout(
-    title="Bitcoin OHLC Candlestick Chart",
+candle_fig.update_layout(
+    title="Bitcoin Historical OHLC",
     xaxis_title="Date",
     yaxis_title="Price (USD)",
     xaxis_rangeslider_visible=False,
@@ -183,420 +684,760 @@ fig.update_layout(
 )
 
 st.plotly_chart(
-    fig,
+    candle_fig,
     use_container_width=True
 )
 
 
-# ==========================================
+# ============================================================
 # HISTORICAL DATE ANALYSIS
-# ==========================================
+# ============================================================
 
-st.subheader("🔎 Historical Date Analysis")
+st.subheader(
+    "🔎 Historical Date Analysis"
+)
 
 selected_date = st.date_input(
     "Select a historical Bitcoin date",
-    value=btc["Date"].iloc[-1],
-    min_value=btc["Date"].min(),
-    max_value=btc["Date"].iloc[-1]
+    value=latest_date.date(),
+    min_value=btc["Date"].min().date(),
+    max_value=latest_date.date()
 )
 
-selected_date = pd.Timestamp(
+selected_timestamp = pd.Timestamp(
     selected_date
 )
 
-matching_data = btc[
-    btc["Date"] == selected_date
+selected_rows = btc[
+    btc["Date"] == selected_timestamp
 ]
 
-if matching_data.empty:
+if not selected_rows.empty:
 
-    st.warning(
-        "No Bitcoin data is available for this date."
-    )
+    selected = selected_rows.iloc[-1]
 
-else:
+    d1, d2, d3, d4, d5 = st.columns(5)
 
-    selected_row = matching_data.iloc[-1]
+    with d1:
 
-    c1, c2, c3, c4, c5 = st.columns(5)
+        st.metric(
+            "Open",
+            f"${float(selected['Open']):,.2f}"
+        )
 
-    c1.metric(
-        "Open",
-        f"${selected_row['Open']:,.2f}"
-    )
+    with d2:
 
-    c2.metric(
-        "High",
-        f"${selected_row['High']:,.2f}"
-    )
+        st.metric(
+            "High",
+            f"${float(selected['High']):,.2f}"
+        )
 
-    c3.metric(
-        "Low",
-        f"${selected_row['Low']:,.2f}"
-    )
+    with d3:
 
-    c4.metric(
-        "Close",
-        f"${selected_row['Close']:,.2f}"
-    )
+        st.metric(
+            "Low",
+            f"${float(selected['Low']):,.2f}"
+        )
 
-    c5.metric(
-        "Volume",
-        f"{selected_row['Volume']:,.0f}"
-    )
+    with d4:
+
+        st.metric(
+            "Close",
+            f"${float(selected['Close']):,.2f}"
+        )
+
+    with d5:
+
+        st.metric(
+            "Volume",
+            f"{float(selected['Volume']):,.0f}"
+        )
 
 
-# ==========================================
-# FUTURE PRICE FORECAST
-# ==========================================
+# ============================================================
+# ML PREDICTION
+# ============================================================
 
 st.divider()
 
-st.header("🔮 Future Bitcoin Price Forecast")
+st.header(
+    "₿ Custom-Built Bitcoin ML Prediction"
+)
 
 st.write(
-    "Select how many future days you want the "
-    "machine learning model to forecast."
-)
-
-forecast_days = st.selectbox(
-    "Forecast Horizon",
-    [1, 5, 7, 30],
-    index=1
+    "The enhanced XGBoost model uses technical, momentum, "
+    "volatility, moving-average, volume, RSI, MACD and "
+    "Bollinger-band features."
 )
 
 
-# ==========================================
-# FORECAST BUTTON
-# ==========================================
+# ============================================================
+# SESSION STATE
+# ============================================================
+
+if "prediction_done" not in st.session_state:
+
+    st.session_state.prediction_done = False
+
+if "up_probability" not in st.session_state:
+
+    st.session_state.up_probability = 0.0
+
+if "down_probability" not in st.session_state:
+
+    st.session_state.down_probability = 0.0
+
+if "prediction_direction" not in st.session_state:
+
+    st.session_state.prediction_direction = ""
+
+if "expected_return" not in st.session_state:
+
+    st.session_state.expected_return = 0.0
+
+if "expected_next_price" not in st.session_state:
+
+    st.session_state.expected_next_price = 0.0
+
+
+# ============================================================
+# RUN ML PREDICTION
+# ============================================================
 
 if st.button(
-    "🚀 Predict Future Bitcoin Price",
+    "🚀 Run ML Prediction",
     use_container_width=True
 ):
 
-    # Start from complete historical data
-    forecast_data = btc[
-        [
-            "Date",
-            "Open",
-            "High",
-            "Low",
-            "Close",
-            "Volume"
-        ]
-    ].copy()
+    # --------------------------------------------------------
+    # Verify features
+    # --------------------------------------------------------
 
+    missing_features = [
+        col
+        for col in feature_columns
+        if col not in feature_data.columns
+    ]
 
-    future_predictions = []
-    future_dates = []
+    if missing_features:
 
-
-    # ======================================
-    # RECURSIVE FORECAST
-    # ======================================
-
-    for day in range(forecast_days):
-
-        # Create required features
-        feature_data = create_features(
-            forecast_data
+        st.error(
+            "The application could not create the "
+            "exact features required by the trained model."
         )
 
-        # Take latest row
-        latest_features = feature_data[
-            feature_columns
-        ].iloc[-1:].copy()
+        st.write(missing_features)
+
+        st.stop()
 
 
-        # Check for missing values
-        if latest_features.isnull().any().any():
+    # --------------------------------------------------------
+    # Prepare latest row
+    # --------------------------------------------------------
 
-            st.error(
-                "Unable to calculate all required "
-                "technical indicators."
-            )
+    model_input = feature_data[
+        feature_columns
+    ].iloc[-1:].copy()
 
-            st.stop()
+    model_input = model_input.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
 
-
-        # Predict next-day percentage return
-        predicted_return = (
-            regression_model
-            .predict(latest_features)[0]
-        )
-
-
-        # Current latest price
-        current_close = (
-            forecast_data["Close"].iloc[-1]
-        )
+    model_input = model_input.ffill()
+    model_input = model_input.bfill()
+    model_input = model_input.fillna(0)
 
 
-        # Convert return into price
-        predicted_close = (
-            current_close *
-            (1 + predicted_return)
-        )
+    # --------------------------------------------------------
+    # XGBOOST PREDICTION
+    # --------------------------------------------------------
 
+    probabilities = model.predict_proba(
+        model_input
+    )[0]
 
-        # Prevent unrealistic negative price
-        predicted_close = max(
-            predicted_close,
-            0
-        )
+    down_probability = float(
+        probabilities[0]
+    )
 
-
-        # ==================================
-        # ESTIMATE FUTURE OHLC
-        # ==================================
-
-        predicted_open = current_close
-
-        predicted_high = (
-            max(
-                predicted_open,
-                predicted_close
-            ) * 1.005
-        )
-
-        predicted_low = (
-            min(
-                predicted_open,
-                predicted_close
-            ) * 0.995
-        )
-
-        predicted_volume = (
-            forecast_data["Volume"].iloc[-1]
-        )
-
-
-        # Next date
-        next_date = (
-            forecast_data["Date"].iloc[-1]
-            + pd.Timedelta(days=1)
-        )
-
-
-        # Save prediction
-        future_dates.append(
-            next_date
-        )
-
-        future_predictions.append(
-            predicted_close
-        )
-
-
-        # ==================================
-        # ADD PREDICTED DAY
-        # ==================================
-
-        new_day = pd.DataFrame({
-            "Date": [next_date],
-            "Open": [predicted_open],
-            "High": [predicted_high],
-            "Low": [predicted_low],
-            "Close": [predicted_close],
-            "Volume": [predicted_volume]
-        })
-
-
-        forecast_data = pd.concat(
-            [
-                forecast_data,
-                new_day
-            ],
-            ignore_index=True
-        )
-
-
-    # ==========================================
-    # FORECAST DATAFRAME
-    # ==========================================
-
-    forecast_df = pd.DataFrame({
-        "Date": future_dates,
-        "Predicted Price": future_predictions
-    })
-
-
-    # ==========================================
-    # NEXT-DAY RESULT
-    # ==========================================
-
-    latest_price = btc["Close"].iloc[-1]
-
-    next_day_price = (
-        future_predictions[0]
+    up_probability = float(
+        probabilities[1]
     )
 
 
-    if next_day_price > latest_price:
+    # --------------------------------------------------------
+    # DIRECTION
+    # --------------------------------------------------------
 
-        direction = "📈 UP"
+    if up_probability >= threshold:
+
+        direction = "UP"
 
     else:
 
-        direction = "📉 DOWN"
+        direction = "DOWN"
 
 
-    # ==========================================
-    # DISPLAY MAIN RESULT
-    # ==========================================
+    # --------------------------------------------------------
+    # HISTORICAL RETURN BEHAVIOR
+    # --------------------------------------------------------
 
-    st.subheader(
-        "🎯 Next-Day Prediction"
+    returns = (
+        btc["Close"]
+        .pct_change()
+        .dropna()
     )
 
-    result1, result2 = st.columns(2)
+    positive_returns = returns[
+        returns > 0
+    ]
 
-    result1.metric(
-        "Predicted Next-Day BTC Price",
-        f"${next_day_price:,.2f}"
+    negative_returns = returns[
+        returns < 0
+    ]
+
+    positive_median = (
+        positive_returns.median()
     )
 
-    result2.metric(
-        "Predicted Direction",
+    negative_median = (
+        negative_returns.median()
+    )
+
+    if pd.isna(positive_median):
+
+        positive_median = 0.01
+
+    if pd.isna(negative_median):
+
+        negative_median = -0.01
+
+
+    # --------------------------------------------------------
+    # EXPECTED RETURN
+    # --------------------------------------------------------
+
+    expected_return = (
+        up_probability
+        * positive_median
+        +
+        down_probability
+        * negative_median
+    )
+
+
+    # --------------------------------------------------------
+    # EXPECTED NEXT PRICE
+    # --------------------------------------------------------
+
+    expected_next_price = (
+        latest_price
+        * (1 + expected_return)
+    )
+
+
+    # --------------------------------------------------------
+    # SAVE RESULTS
+    # --------------------------------------------------------
+
+    st.session_state.prediction_done = True
+
+    st.session_state.up_probability = (
+        up_probability
+    )
+
+    st.session_state.down_probability = (
+        down_probability
+    )
+
+    st.session_state.prediction_direction = (
         direction
     )
 
+    st.session_state.expected_return = (
+        expected_return
+    )
 
-    # ==========================================
-    # FUTURE FORECAST TABLE
-    # ==========================================
+    st.session_state.expected_next_price = (
+        expected_next_price
+    )
+
+
+# ============================================================
+# DISPLAY NEXT-DAY PREDICTION
+# ============================================================
+
+if st.session_state.prediction_done:
+
+    up_probability = (
+        st.session_state.up_probability
+    )
+
+    down_probability = (
+        st.session_state.down_probability
+    )
+
+    direction = (
+        st.session_state.prediction_direction
+    )
+
+    expected_return = (
+        st.session_state.expected_return
+    )
+
+    expected_next_price = (
+        st.session_state.expected_next_price
+    )
+
 
     st.subheader(
-        "📅 Future Price Predictions"
+        "🎯 Next-Day ML Prediction"
     )
 
-    display_forecast = forecast_df.copy()
 
-    display_forecast[
-        "Predicted Price"
-    ] = display_forecast[
-        "Predicted Price"
-    ].map(
-        lambda x: f"${x:,.2f}"
+    n1, n2, n3, n4 = st.columns(4)
+
+    with n1:
+
+        st.metric(
+            "Current BTC Price",
+            f"${latest_price:,.2f}"
+        )
+
+    with n2:
+
+        st.metric(
+            "Expected Next-Day Price",
+            f"${expected_next_price:,.2f}"
+        )
+
+    with n3:
+
+        st.metric(
+            "Expected Return",
+            f"{expected_return * 100:.2f}%"
+        )
+
+    with n4:
+
+        if direction == "UP":
+
+            direction_display = "📈 UP"
+
+        else:
+
+            direction_display = "📉 DOWN"
+
+        st.metric(
+            "Predicted Direction",
+            direction_display
+        )
+
+
+    # ========================================================
+    # XGBOOST PROBABILITIES
+    # ========================================================
+
+    st.subheader(
+        "📊 XGBoost Market Probabilities"
     )
+
+    p1, p2, p3 = st.columns(3)
+
+    with p1:
+
+        st.metric(
+            "UP Probability",
+            f"{up_probability * 100:.2f}%"
+        )
+
+    with p2:
+
+        st.metric(
+            "DOWN Probability",
+            f"{down_probability * 100:.2f}%"
+        )
+
+    with p3:
+
+        st.metric(
+            "Decision Threshold",
+            f"{threshold:.2f}"
+        )
+
+    st.info(
+        "Expected price is estimated from the current BTC price, "
+        "XGBoost directional probabilities, and historical "
+        "next-day return behavior. It is an expected-value estimate, "
+        "not a guaranteed future price."
+    )
+
+
+    # ========================================================
+    # FUTURE EXPECTED PRICE
+    # ========================================================
+
+    st.divider()
+
+    st.subheader(
+        "📅 Future Expected Bitcoin Price"
+    )
+
+    st.write(
+        "Select the number of days ahead to view the expected "
+        "Bitcoin price."
+    )
+
+
+    forecast_days = st.selectbox(
+        "Select Forecast Days",
+        [1, 5, 7, 30],
+        index=0,
+        key="forecast_days"
+    )
+
+
+    # ========================================================
+    # FUTURE FORECAST
+    # ========================================================
+
+    future_dates = pd.date_range(
+        start=latest_date
+        + pd.Timedelta(days=1),
+        periods=forecast_days,
+        freq="D"
+    )
+
+    future_prices = []
+
+    forecast_price = latest_price
+
+    for _ in range(forecast_days):
+
+        forecast_price = (
+            forecast_price
+            * (1 + expected_return)
+        )
+
+        future_prices.append(
+            forecast_price
+        )
+
+
+    expected_future_price = (
+        future_prices[-1]
+    )
+
+    expected_future_date = (
+        future_dates[-1]
+    )
+
+
+    # ========================================================
+    # EXPECTED PRICE CARD
+    # ========================================================
+
+    st.subheader(
+        f"🎯 Expected Bitcoin Price After "
+        f"{forecast_days} Day(s)"
+    )
+
+    f1, f2, f3, f4 = st.columns(4)
+
+    with f1:
+
+        st.metric(
+            "Current BTC Price",
+            f"${latest_price:,.2f}"
+        )
+
+    with f2:
+
+        st.metric(
+            f"Expected Price ({forecast_days} Day)",
+            f"${expected_future_price:,.2f}"
+        )
+
+    with f3:
+
+        forecast_change = (
+            expected_future_price
+            / latest_price
+            - 1
+        )
+
+        st.metric(
+            "Expected Change",
+            f"{forecast_change * 100:.2f}%"
+        )
+
+    with f4:
+
+        st.metric(
+            "Expected Date",
+            expected_future_date.strftime(
+                "%Y-%m-%d"
+            )
+        )
+
+
+    # ========================================================
+    # FORECAST DETAILS
+    # ========================================================
+
+    st.subheader(
+        "📋 Forecast Details"
+    )
+
+    forecast_table = pd.DataFrame(
+        {
+            "Date": future_dates,
+            "Expected Price (USD)": future_prices
+        }
+    )
+
+    forecast_table[
+        "Expected Price (USD)"
+    ] = forecast_table[
+        "Expected Price (USD)"
+    ].round(2)
+
+    forecast_table[
+        "Change from Current (%)"
+    ] = (
+        forecast_table[
+            "Expected Price (USD)"
+        ]
+        / latest_price
+        - 1
+    ) * 100
+
+    forecast_table[
+        "Change from Current (%)"
+    ] = forecast_table[
+        "Change from Current (%)"
+    ].round(2)
 
     st.dataframe(
-        display_forecast,
+        forecast_table,
         use_container_width=True,
         hide_index=True
     )
 
 
-    # ==========================================
-    # FUTURE PRICE CHART
-    # ==========================================
+    # ========================================================
+    # ZIGZAG HISTORICAL VS EXPECTED PRICE
+    # ========================================================
 
     st.subheader(
-        "📈 Future Bitcoin Price Forecast"
+        "📈 Historical vs Expected Bitcoin Price"
     )
 
-    recent_history = btc.tail(30)
+    # Last 90 historical days
+    historical_plot = btc.tail(90).copy()
 
-    fig_forecast = go.Figure()
+    graph_dates = list(
+        historical_plot["Date"]
+    ) + list(
+        future_dates
+    )
+
+    graph_prices = list(
+        historical_plot["Close"]
+    ) + list(
+        future_prices
+    )
 
 
-    # Historical prices
-    fig_forecast.add_trace(
+    zigzag_fig = go.Figure()
+
+
+    # --------------------------------------------------------
+    # HISTORICAL ACTUAL PRICE
+    # --------------------------------------------------------
+
+    zigzag_fig.add_trace(
         go.Scatter(
-            x=recent_history["Date"],
-            y=recent_history["Close"],
-            mode="lines",
-            name="Historical Price"
+            x=historical_plot["Date"],
+            y=historical_plot["Close"],
+            mode="lines+markers",
+            name="Historical Actual Price",
+            line=dict(
+                width=2
+            ),
+            marker=dict(
+                size=4
+            )
         )
     )
 
 
-    # Future predictions
-    fig_forecast.add_trace(
+    # --------------------------------------------------------
+    # EXPECTED FUTURE PRICE
+    # --------------------------------------------------------
+
+    zigzag_fig.add_trace(
         go.Scatter(
             x=future_dates,
-            y=future_predictions,
+            y=future_prices,
             mode="lines+markers",
-            name="Predicted Price"
+            name="Expected Future Price",
+            line=dict(
+                width=3,
+                dash="dash"
+            ),
+            marker=dict(
+                size=7
+            )
         )
     )
 
 
-    fig_forecast.update_layout(
-        title="Historical vs Future Bitcoin Price",
-        xaxis_title="Date",
-        yaxis_title="Price (USD)",
-        height=550
+    # --------------------------------------------------------
+    # CONNECT LAST ACTUAL TO FIRST EXPECTED
+    # --------------------------------------------------------
+
+    connection_dates = [
+        historical_plot["Date"].iloc[-1],
+        future_dates[0]
+    ]
+
+    connection_prices = [
+        historical_plot["Close"].iloc[-1],
+        future_prices[0]
+    ]
+
+    zigzag_fig.add_trace(
+        go.Scatter(
+            x=connection_dates,
+            y=connection_prices,
+            mode="lines",
+            name="Forecast Connection",
+            showlegend=False,
+            line=dict(
+                width=3,
+                dash="dash"
+            )
+        )
     )
 
 
+    zigzag_fig.update_layout(
+        title=(
+            f"Historical vs Expected Bitcoin Price "
+            f"({forecast_days}-Day Forecast)"
+        ),
+        xaxis_title="Date",
+        yaxis_title="Bitcoin Price (USD)",
+        height=600,
+        hovermode="x unified"
+    )
+
     st.plotly_chart(
-        fig_forecast,
+        zigzag_fig,
         use_container_width=True
     )
 
 
-    # ==========================================
-    # FUTURE FORECAST CANDLESTICKS
-    # ==========================================
+    # ========================================================
+    # EXPECTED FUTURE MARKET MOVEMENT
+    # ========================================================
 
     st.subheader(
-        "🕯️ Forecasted Future Market Movement"
+        "🕯️ Expected Future Market Movement"
     )
 
-    future_candle_data = pd.DataFrame({
-        "Date": future_dates,
-        "Open": [
-            btc["Close"].iloc[-1]
-            if i == 0
-            else future_predictions[i - 1]
-            for i in range(forecast_days)
-        ],
-        "High": [
-            max(
-                btc["Close"].iloc[-1]
-                if i == 0
-                else future_predictions[i - 1],
-                future_predictions[i]
-            ) * 1.005
-            for i in range(forecast_days)
-        ],
-        "Low": [
-            min(
-                btc["Close"].iloc[-1]
-                if i == 0
-                else future_predictions[i - 1],
-                future_predictions[i]
-            ) * 0.995
-            for i in range(forecast_days)
-        ],
-        "Close": future_predictions
-    })
+
+    future_open = []
+    future_high = []
+    future_low = []
+    future_close = []
+
+    previous_close = latest_price
 
 
-    future_candle_fig = go.Figure(
-        data=[
-            go.Candlestick(
-                x=future_candle_data["Date"],
-                open=future_candle_data["Open"],
-                high=future_candle_data["High"],
-                low=future_candle_data["Low"],
-                close=future_candle_data["Close"],
-                increasing_line_color="green",
-                decreasing_line_color="red"
+    for price in future_prices:
+
+        open_price = previous_close
+
+        estimated_range = max(
+            abs(expected_return),
+            0.005
+        )
+
+
+        if direction == "UP":
+
+            high_price = (
+                price
+                * (1 + estimated_range)
             )
-        ]
+
+            low_price = (
+                open_price
+                * (1 - estimated_range)
+            )
+
+        else:
+
+            high_price = (
+                open_price
+                * (1 + estimated_range)
+            )
+
+            low_price = (
+                price
+                * (1 - estimated_range)
+            )
+
+
+        future_open.append(
+            open_price
+        )
+
+        future_high.append(
+            high_price
+        )
+
+        future_low.append(
+            low_price
+        )
+
+        future_close.append(
+            price
+        )
+
+        previous_close = price
+
+
+    future_candle_fig = go.Figure()
+
+
+    future_candle_fig.add_trace(
+        go.Candlestick(
+            x=future_dates,
+            open=future_open,
+            high=future_high,
+            low=future_low,
+            close=future_close,
+            increasing_line_color="green",
+            decreasing_line_color="red",
+            increasing_fillcolor="green",
+            decreasing_fillcolor="red"
+        )
     )
 
 
     future_candle_fig.update_layout(
-        title="Predicted Future Bitcoin Candlesticks",
+        title=(
+            f"Expected Future Bitcoin Movement "
+            f"({forecast_days} Day)"
+        ),
         xaxis_title="Date",
-        yaxis_title="Predicted Price (USD)",
+        yaxis_title="Price (USD)",
         xaxis_rangeslider_visible=False,
-        height=500
+        height=600
     )
 
 
@@ -606,13 +1447,51 @@ if st.button(
     )
 
 
-    # ==========================================
-    # DISCLAIMER
-    # ==========================================
+# ============================================================
+# MODEL INFORMATION
+# ============================================================
 
-    st.info(
-        "⚠️ Future prices are recursive machine-learning "
-        "forecasts. Prediction uncertainty increases "
-        "with the forecast horizon. This application "
-        "is for educational purposes and is not financial advice."
-    )
+st.divider()
+
+st.subheader(
+    "🧠 Model Information"
+)
+
+m1, m2, m3 = st.columns(3)
+
+with m1:
+
+    st.write("**Model**")
+    st.write("XGBoost Classifier")
+
+with m2:
+
+    st.write("**Enhanced Features**")
+    st.write("54")
+
+with m3:
+
+    st.write("**Classification Threshold**")
+    st.write(f"{threshold:.2f}")
+
+
+st.write(
+    "The XGBoost model predicts Bitcoin market direction. "
+    "The expected price is a statistical scenario derived "
+    "from the model's directional probabilities and historical "
+    "Bitcoin return behavior."
+)
+
+
+# ============================================================
+# DISCLAIMER
+# ============================================================
+
+st.divider()
+
+st.warning(
+    "This application is an educational machine-learning "
+    "project. Bitcoin prices are highly volatile and "
+    "unpredictable. Predictions are estimates and are "
+    "not financial advice."
+)
